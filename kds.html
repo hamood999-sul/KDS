@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>شاشة المطبخ (KDS)</title>
+<meta name="theme-color" content="#0d9488">
+<style>
+:root { --bg:#0b1120; --card:#0f172a; --text:#e5e7eb; --muted:#94a3b8; --accent:#0ea5b7; --warn:#f59e0b; --ok:#22c55e; }
+*{ box-sizing:border-box }
+body{ margin:0; background:var(--bg); color:var(--text); font-family: system-ui, -apple-system, "Noto Kufi Arabic","Noto Sans Arabic", Arial; }
+header{ padding:12px 16px; background:linear-gradient(90deg,#0d9488,#0891b2); display:flex; gap:8px; align-items:center; justify-content:space-between; }
+.filters{ display:flex; gap:8px; flex-wrap:wrap; }
+.filters select, .filters input{ background:#0b1220; color:var(--text); border:1px solid #1f2937; border-radius:10px; padding:8px 10px; }
+.board{ display:grid; grid-template-columns: repeat(3, 1fr); gap:12px; padding:12px; }
+.col{ background:var(--card); border:1px solid #1f2937; border-radius:12px; padding:10px; min-height:60vh; }
+.col h3{ margin:0 0 10px 0; font-size:16px; }
+.ticket{ background:#0b1220; border:1px solid #1f2937; border-radius:12px; padding:10px; margin-bottom:10px; }
+.ticket .head{ display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:6px; }
+.badge{ font-size:11px; padding:2px 6px; border:1px solid #1f2937; border-radius:6px; color:var(--muted); }
+.list{ margin:6px 0; }
+.list div{ display:flex; justify-content:space-between; padding:4px 0; border-bottom:1px dashed #1f2937; }
+.actions{ display:flex; gap:6px; flex-wrap:wrap; }
+button{ background:var(--accent); color:white; border:none; border-radius:10px; padding:8px 10px; font-weight:600; cursor:pointer; }
+button.warn{ background:var(--warn); color:#1f2937; }
+button.ok{ background:var(--ok); }
+@media (max-width: 1024px){
+  .board{ grid-template-columns: 1fr; }
+}
+</style>
+</head>
+<body>
+<header>
+  <strong>شاشة المطبخ (KDS)</strong>
+  <div class="filters">
+    <select id="area">
+      <option value="">كل المناطق</option>
+      <option>محلي</option>
+      <option>سفري</option>
+      <option>توصيل</option>
+    </select>
+    <input id="filter" placeholder="بحث (رقم الطلب/الزبون/الصنف)">
+    <button id="clearDone" class="warn">مسح المنتهية</button>
+  </div>
+</header>
+
+<div class="board">
+  <div class="col" id="col-new"><h3>جديدة</h3><div id="new"></div></div>
+  <div class="col" id="col-prep"><h3>تحضير</h3><div id="prep"></div></div>
+  <div class="col" id="col-done"><h3>جاهزة</h3><div id="done"></div></div>
+</div>
+
+<script>
+const db = { load:(k,def)=>{ try{return JSON.parse(localStorage.getItem(k)) ?? def}catch(e){return def} }, save:(k,v)=>localStorage.setItem(k, JSON.stringify(v)) };
+const ch = (typeof BroadcastChannel!=='undefined') ? new BroadcastChannel('pos_kitchen') : null;
+const S = { NEW:'NEW', PREP:'PREP', DONE:'DONE' };
+let orders = db.load('kds_orders', []).map(o => Object.assign({status:S.NEW}, o));
+
+function save(){ db.save('kds_orders', orders); }
+function formatTime(ts){ const d=new Date(ts); return d.toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}); }
+
+function render(){
+  const area = document.getElementById('area').value;
+  const term = (document.getElementById('filter').value||'').trim();
+  const matches = (o)=>{
+    if(area && o.type!==area) return false;
+    if(!term) return true;
+    const h = [o.order_id, o.customer, o.items.map(i=>i.name).join(' ')].join(' ').toLowerCase();
+    return h.includes(term.toLowerCase());
+  };
+  const buckets = { NEW:[], PREP:[], DONE:[] };
+  orders.forEach(o => { if(matches(o)) buckets[o.status||S.NEW].push(o); });
+  ['new','prep','done'].forEach(k => document.getElementById(k).innerHTML = '');
+  function card(o){
+    const items = o.items.map(i=>`<div><span>${i.name}</span><strong>x${i.qty}</strong></div>`).join('');
+    const html = `<div class="ticket" id="t-${o.order_id}">
+      <div class="head">
+        <div><strong># ${o.order_id}</strong> <span class="badge">${o.type}</span> <span class="badge">${o.customer||'-'}</span></div>
+        <div class="badge">${formatTime(o.ts)}</div>
+      </div>
+      ${o.notes?`<div class="badge" style="display:inline-block;margin-bottom:6px;">ملاحظات: ${o.notes}</div>`:''}
+      <div class="list">${items}</div>
+      <div class="actions">
+        ${o.status!=='DONE'?'<button class="ok" data-act="done">جاهز</button>':''}
+        ${o.status==='NEW'?'<button data-act="prep">قيد التحضير</button>':''}
+        ${o.status==='PREP'?'<button data-act="back">رجوع للجديدة</button>':''}
+        ${o.status==='DONE'?'<button data-act="recall">استرجاع للتحضير</button>':''}
+      </div>
+    </div>`;
+    const el = document.createElement('div'); el.innerHTML = html; const node = el.firstChild;
+    node.querySelectorAll('button').forEach(btn => btn.onclick = ()=>{
+      if(btn.dataset.act==='done'){ o.status=S.DONE; }
+      if(btn.dataset.act==='prep'){ o.status=S.PREP; }
+      if(btn.dataset.act==='back'){ o.status=S.NEW; }
+      if(btn.dataset.act==='recall'){ o.status=S.PREP; }
+      save(); render();
+    });
+    return node;
+  }
+  buckets.NEW.sort((a,b)=>a.ts-b.ts).forEach(o=>document.getElementById('new').appendChild(card(o)));
+  buckets.PREP.sort((a,b)=>a.ts-b.ts).forEach(o=>document.getElementById('prep').appendChild(card(o)));
+  buckets.DONE.sort((a,b)=>a.ts-b.ts).forEach(o=>document.getElementById('done').appendChild(card(o)));
+}
+
+document.getElementById('area').onchange = render;
+document.getElementById('filter').oninput = render;
+document.getElementById('clearDone').onclick = ()=>{ orders = orders.filter(o=>o.status!=='DONE'); save(); render(); };
+
+if(ch){
+  ch.onmessage = (e)=>{
+    if(e.data && e.data.type==='new_order'){
+      const exists = orders.some(o=>o.order_id===e.data.data.order_id);
+      if(!exists){
+        orders.push(Object.assign({status:S.NEW}, e.data.data));
+        save(); render();
+        try{ new Audio('data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAESsAACJWAAACABYAAABkYXRhAAAAAA==').play(); }catch(_){}
+      }
+    }
+  };
+}
+render();
+
+if('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('service-worker.js'));
+</script>
+</body>
+</html>
